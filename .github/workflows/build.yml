@@ -81,6 +81,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libcurl4-openssl-dev
 
+      # Release-only packages; the debug half would double the Qt build.
+      - name: Configure vcpkg (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/vcpkg-cache" | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$env:RUNNER_TEMP/vcpkg-cache" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_HOST_TRIPLET=${{ matrix.vcpkg_triplet }}" >> $env:GITHUB_ENV
+          "VCPKG_CACHE_KEY=vcpkg-${{ matrix.vcpkg_triplet }}-$env:ImageVersion" >> $env:GITHUB_ENV
+          Add-Content "$env:VCPKG_INSTALLATION_ROOT/triplets/${{ matrix.vcpkg_triplet }}.cmake" "`nset(VCPKG_BUILD_TYPE release)"
+        shell: pwsh
+
+      - name: Restore vcpkg packages (Windows)
+        id: vcpkg-cache
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: ${{ env.VCPKG_CACHE_KEY }}
+          restore-keys: vcpkg-${{ matrix.vcpkg_triplet }}-
+
       - name: Install libcurl (Windows)
         if: runner.os == 'Windows'
         run: vcpkg install curl:${{ matrix.vcpkg_triplet }}
@@ -88,12 +108,34 @@ jobs:
 
       # 32-bit Windows only: Qt6 has no prebuilt x86 binaries, so build Qt
       # Widgets from source through vcpkg. This is slow (Qt is large) but is
-      # the only reliable way to obtain a 32-bit Qt6. vcpkg's binary cache
-      # keeps subsequent runs fast.
+      # the only reliable way to obtain a 32-bit Qt6. The package cache keeps
+      # subsequent runs fast.
       - name: Install Qt via vcpkg (Windows x86)
         if: ${{ matrix.qt_via_vcpkg == true }}
-        run: vcpkg install "qtbase[core,widgets,gui,png]:${{ matrix.vcpkg_triplet }}"
+        run: vcpkg install "qtbase[core,widgets,gui,png,windeployqt]:${{ matrix.vcpkg_triplet }}"
         shell: pwsh
+
+      - name: Save vcpkg packages (Windows)
+        if: ${{ runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: ${{ env.VCPKG_CACHE_KEY }}
+
+      # Homebrew's libusb has one architecture; a universal app needs both.
+      - name: Build libusb (macOS)
+        if: runner.os == 'macOS'
+        env:
+          VERSION: 1.0.30
+          SHA256: fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "https://github.com/libusb/libusb/releases/download/v$VERSION/libusb-$VERSION.tar.bz2"
+          echo "$SHA256  libusb-$VERSION.tar.bz2" | shasum -a 256 -c -
+          tar xjf "libusb-$VERSION.tar.bz2"
+          cd "libusb-$VERSION"
+          ./configure --prefix="$RUNNER_TEMP/libusb" --disable-static CFLAGS="-O2 -arch arm64 -arch x86_64"
+          make -j"$(sysctl -n hw.ncpu)" install
 
       # ----------------------------------------------------------------
       # Configure & build.
@@ -108,6 +150,8 @@ jobs:
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_OSX_ARCHITECTURES="${{ matrix.osx_archs }}"
+          -DLIBUSB_INCLUDE_DIR="$RUNNER_TEMP/libusb/include/libusb-1.0"
+          -DLIBUSB_LIBRARY="$RUNNER_TEMP/libusb/lib/libusb-1.0.dylib"
 
       - name: Configure (Windows)
         if: runner.os == 'Windows'
@@ -117,6 +161,7 @@ jobs:
           -A ${{ matrix.cmake_arch }}
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }}
+          -DVCPKG_HOST_TRIPLET=${{ matrix.vcpkg_triplet }}
         shell: pwsh
 
       - name: Build
@@ -254,9 +299,17 @@ jobs:
           Copy-Item build/Release/vinfast_scanner.exe dist/
           $vcpkgRoot = "$env:VCPKG_INSTALLATION_ROOT/installed/${{ matrix.vcpkg_triplet }}"
           & "$vcpkgRoot/tools/Qt6/bin/windeployqt.exe" --release --no-translations `
-            --libdir dist --plugindir dist/plugins dist/vinfast_scanner.exe
+            --libdir dist --plugindir dist dist/vinfast_scanner.exe
           # Fallback: copy the vcpkg runtime DLLs (Qt6Widgets/Gui/Core, curl, etc.).
           Copy-Item "$vcpkgRoot/bin/*.dll" dist/ -ErrorAction SilentlyContinue
+        shell: pwsh
+
+      - name: Add Microsoft runtime (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $vc = "$(& "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -property installationPath)/VC"
+          $version = (Get-Content "$vc/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt").Trim()
+          Copy-Item "$vc/Redist/MSVC/$version/${{ matrix.cmake_arch == 'Win32' && 'x86' || matrix.cmake_arch }}/Microsoft.VC*.CRT/*.dll" dist/
         shell: pwsh
 
       # ----------------------------------------------------------------

@@ -99,41 +99,18 @@ if(NOT uds_c_POPULATED)
     FetchContent_Populate(uds_c)
 endif()
 
-# isotp-c uses GCC's deprecated `field: value` initializer extension. MSVC's C
-# compiler supports neither that extension nor C99 designated initializers, so
-# replace the pinned source's initializers with portable positional forms.
+# MSVC has neither GNU `field: value` initializers nor <sys/param.h>.
 if(MSVC)
-  set(_isotp_source "${isotp_c_SOURCE_DIR}/src/isotp/isotp.c")
-  file(READ "${_isotp_source}" _isotp_contents)
-  string(REGEX REPLACE
-    "IsoTpShims shims = \\{[^}]*\\};"
-    "IsoTpShims shims = { log, send_can_message, set_timer, ISO_TP_DEFAULT_FRAME_PADDING_STATUS };"
-    _isotp_contents "${_isotp_contents}")
-  file(WRITE "${_isotp_source}" "${_isotp_contents}")
-
-  set(_isotp_source "${isotp_c_SOURCE_DIR}/src/isotp/receive.c")
-  file(READ "${_isotp_source}" _isotp_contents)
-  string(REGEX REPLACE
-    "IsoTpReceiveHandle handle = \\{[^}]*\\};"
-    "IsoTpReceiveHandle handle = { false, false, arbitration_id, callback };"
-    _isotp_contents "${_isotp_contents}")
-  string(REGEX REPLACE
-    "IsoTpMessage message = \\{[^}]*\\{0\\}[^}]*\\};"
-    "IsoTpMessage message = { arbitration_id, {0}, 0, false, false };"
-    _isotp_contents "${_isotp_contents}")
-  file(WRITE "${_isotp_source}" "${_isotp_contents}")
-
-  set(_isotp_source "${isotp_c_SOURCE_DIR}/src/isotp/send.c")
-  file(READ "${_isotp_source}" _isotp_contents)
-  string(REGEX REPLACE
-    "IsoTpSendHandle handle = \\{[^}]*\\};"
-    "IsoTpSendHandle handle = { true, false };"
-    _isotp_contents "${_isotp_contents}")
-  string(REGEX REPLACE
-    "IsoTpMessage message = \\{[^}]*\\};"
-    "IsoTpMessage message = { arbitration_id, {0}, size, false, false };"
-    _isotp_contents "${_isotp_contents}")
-  file(WRITE "${_isotp_source}" "${_isotp_contents}")
+  foreach(_src
+      "${isotp_c_SOURCE_DIR}/src/isotp/isotp.c"
+      "${isotp_c_SOURCE_DIR}/src/isotp/receive.c"
+      "${isotp_c_SOURCE_DIR}/src/isotp/send.c"
+      "${uds_c_SOURCE_DIR}/src/uds/uds.c")
+    file(READ "${_src}" _contents)
+    string(REGEX REPLACE "\n        ([a-z_]+): " "\n        .\\1 = " _contents "${_contents}")
+    string(REPLACE "#include <sys/param.h>" "" _contents "${_contents}")
+    file(WRITE "${_src}" "${_contents}")
+  endforeach()
 endif()
 
 # bitfield-c: bitfield + CAN-signal utilities

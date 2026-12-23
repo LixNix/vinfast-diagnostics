@@ -57,7 +57,9 @@
 #include <QMouseEvent>
 #include <QResizeEvent>
 
+#include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
